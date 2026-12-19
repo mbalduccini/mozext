@@ -3,6 +3,34 @@
 # Signature Switch - MailExtension
 > A complete rewrite of the (XUL-based) [Signature Switch](../signatureswitch) add-on.
 
+## Compose fixes in this fork
+
+Version **2.20.2.1** builds on [Achim Seufert’s Signature Switch 2.20.2](https://github.com/4ch1m/mozext/tree/2e8670ac83e9df643790d68f322ee948efbafa30/signatureswitch-me).
+The composer announces when it is ready, so a closed or failed editor cannot
+leave the background script polling for a listener. The toolbar menu uses a
+lightweight popup and keeps signature choices and actions tied to the correct
+compose tab.
+
+Download the XPI from the [fork releases](https://github.com/mbalduccini/mozext/releases)
+and choose **Install Add-on From File** in Thunderbird’s Add-ons Manager.
+This fork uses the upstream add-on ID. Installing it updates an existing copy
+of Signature Switch. A later upstream update can replace the fork.
+
+To build this fork with the checked-in browser libraries, run the following
+commands with Node.js and npm. See the [compose checks](test/README.md) for
+the test scenarios.
+
+```sh
+git clone --branch signature-switch-compose https://github.com/mbalduccini/mozext.git
+cd mozext/signatureswitch-me
+npm ci --ignore-scripts
+npm test -- --runInBand
+npm run build
+```
+
+The ZIP in `web-ext-artifacts` can be renamed to use the `.xpi` extension.
+The original upstream development instructions follow.
+
 * [How To](#how-to)
   * [Setup](#setup)
   * [Install](#install)
