@@ -1,67 +1,63 @@
-let ready = (callback) => {
-    if (document.readyState !== "loading") callback();
-    else document.addEventListener("DOMContentLoaded", callback);
+dataI18n();
+
+const toggle = document.getElementById("onOffButton");
+const choices = document.getElementById("signatureButtonsContainer");
+
+// Resolve the popup's own window once. Never use the last focused window.
+const owner = browser.tabs.query({currentWindow: true, active: true, type: "messageCompose"})
+    .then(([tab]) => tab?.id, () => undefined);
+
+function send(tabId, type, value) {
+    browser.runtime.sendMessage({tabId, type, value});
+    window.close();
 }
 
-ready(() => {
-    setTheme();
-    dataI18n();
+async function showChoices() {
+    // Normally available synchronously. Only read storage on cold startup
+    // or if the persistent MV2 background page is unavailable.
+    const cached = browser.extension.getBackgroundPage()?.getSignatureChoices?.();
+    const signatures = cached ?? (await browser.storage.local.get("signatures")).signatures ?? [];
+    if (!signatures.length) return;
 
-    // initially check if a signature is already present
-    browser.runtime.sendMessage({ type: "isSignaturePresent" }).then(response => {
-        // on/off button ...
-        document.getElementById("onOffButtonContainer").innerHTML = Mustache.render(ON_OFF_BUTTON, {
-            class: response.result ? "btn-danger" : "btn-success",
-            image: response.result ? "toggle-off" : "toggle-on",
-            text: response.result ? i18n("composeSwitchOff") : i18n("composeSwitchOn")
-        });
-        document.getElementById("onOffButton").addEventListener("click", () => {
-            browser.runtime.sendMessage({
-                type: "switchSignature",
-                value: response.result ? "off" : "on"
-            });
-            window.close();
-        });
-        browser.storage.local.get().then(localStorage => {
-            if (!localStorage.signatures || localStorage.signatures.length === 0) {
-                document.getElementById("onOffButton").classList.add("disabled");
-            }
-        });
-        // signature-buttons ...
-        browser.storage.local.get().then(localStorage => {
-            if (localStorage.signatures) {
-                let signatureIds = [];
+    const fragment = document.createDocumentFragment();
+    for (const {id, name} of signatures) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.id = "signatureButton-" + id;
+        button.dataset.id = id;
+        button.dir = "auto";
+        button.textContent = truncateString(name);
+        button.title = name;
+        fragment.append(button);
+    }
+    choices.append(fragment);
 
-                // create buttons
-                localStorage.signatures.forEach(signature => {
-                    signatureIds.push(signature.id);
-                    let button = document.createElement("span");
-                    button.innerHTML = Mustache.render(SIGNATURE_BUTTON, {
-                        id: signature.id,
-                        name: truncateString(signature.name)
-                    });
-                    document.getElementById("signatureButtonsContainer").appendChild(button);
-                });
-
-                // add event-listeners for buttons
-                signatureIds.forEach(signatureId => {
-                    document.getElementById("signatureButton-" + signatureId).addEventListener("click", () => {
-                        browser.runtime.sendMessage({
-                            type: "insertSignature",
-                            value: signatureId
-                        });
-                        window.close();
-                    });
-                });
-            }
-        });
+    // A click during the window lookup still belongs to this popup.
+    choices.addEventListener("click", async event => {
+        const button = event.target.closest("button");
+        const tabId = await owner;
+        if (button && tabId !== undefined) send(tabId, "insertSignature", button.dataset.id);
     });
 
-    // options-button ...
-    document.getElementById("optionsButton").addEventListener("click", () => {
-        openOptions(() => {
-            browser.runtime.sendMessage({type: "focusOptionsWindow", value: optionsWindowId});
-            window.close();
-        });
+    // Only the toggle depends on the current editor contents. Recheck on
+    // click too, since an identity or recipient change can alter the body.
+    const tabId = await owner;
+    if (tabId === undefined) return;
+    const state = await browser.runtime.sendMessage({type: "isSignaturePresent", tabId});
+    if (!state) return;
+    toggle.classList.toggle("present", state.result);
+    toggle.querySelector("span").textContent = i18n(state.result ? "composeSwitchOff" : "composeSwitchOn");
+    toggle.disabled = false;
+    toggle.addEventListener("click", () => send(tabId, "switch"));
+}
+
+document.getElementById("optionsButton").addEventListener("click", () => {
+    openOptions(() => {
+        browser.runtime.sendMessage({type: "focusOptionsWindow", value: optionsWindowId});
+        window.close();
     });
+});
+
+showChoices().catch(() => {
+    // Options stays available if the editor closes during lookup.
 });

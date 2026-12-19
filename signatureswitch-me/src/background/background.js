@@ -35,8 +35,9 @@ const ANNOUNCEMENT_TWENTY_YEAR_ANNIVERSARY = "20-year-anniversary";
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-let composeActionTabId;
-let composeActionSignatureId;
+// Shared by the compose-body menu and the MV2 popup. Never retain signature
+// bodies, images or other settings in this cache.
+let signatureChoices;
 
 // Only injected editors have an entry. A failed compose window never starts work.
 const composers = new Map();
@@ -60,15 +61,16 @@ const composers = new Map();
         css: [ {file: "/compose/compose.css"} ]
     });
 
-    // context-menu
-    createContextMenu();
+    // A storage event can beat the initial read. In that case keep the newer list.
+    addStorageChangeListener();
+    browser.storage.local.get("signatures").then(({signatures}) => {
+        if (!signatureChoices) updateSignatureChoices(signatures);
+    });
 
     // listeners
     addContextMenuListener();
-    addStorageChangeListener();
     addCommandListener();
     addBrowserActionListener();
-    addComposeActionListener();
     addOnBeforeSendListener();
     addIdentityChangeListener();
 
@@ -80,58 +82,34 @@ const composers = new Map();
    context-menu ...
  */
 
-function createContextMenu() {
-    browser.menus.remove(MENU_ROOT_ID);
-
-    browser.storage.local.get().then(localStorage => {
-        let menuItems = [];
-
-        menuItems.push({
-            id: MENU_ROOT_ID,
-            title: i18n("extensionName"),
-            contexts: [ "compose_body" ]
-        });
-
-        menuItems.push({
-            id: MENU_SUBENTRY_ID_PREFIX + MENU_ENTRY_ONOFF,
-            parentId: MENU_ROOT_ID,
-            title: i18n("menuOnOff")
-        });
-
-        menuItems.push({
-            parentId: MENU_ROOT_ID,
-            type: "separator"
-        });
-
-        if (localStorage.signatures) {
-            localStorage.signatures.forEach(signature => {
-                menuItems.push({
-                    id: MENU_SUBENTRY_ID_PREFIX + signature.id,
-                    title: truncateString(signature.name),
-                    parentId: MENU_ROOT_ID
-                });
-            });
-
-            menuItems.push({
-                parentId: MENU_ROOT_ID,
-                type: "separator"
-            });
-
-            menuItems.push({
-                id: MENU_SUBENTRY_ID_PREFIX + MENU_ENTRY_OPTIONS,
-                parentId: MENU_ROOT_ID,
-                title: i18n("menuOptions")
-            });
-
-            createMenuItems(menuItems);
-        }
-    });
+// Called synchronously from the popup via extension.getBackgroundPage().
+function getSignatureChoices() {
+    return signatureChoices;
 }
 
-function createMenuItems(items) {
-    if (typeof items !== undefined && items.length > 0) {
-        browser.menus.create(items.pop(), createMenuItems(items));
+function updateSignatureChoices(signatures = []) {
+    const choices = signatures.map(({id, name}) => ({id, name}));
+    if (signatureChoices && choices.length === signatureChoices.length &&
+        choices.every(({id, name}, i) => id === signatureChoices[i].id && name === signatureChoices[i].name)) {
+        return;
     }
+
+    if (signatureChoices) browser.menus.remove(MENU_ROOT_ID);
+    signatureChoices = choices;
+
+    browser.menus.create({id: MENU_ROOT_ID, title: i18n("extensionName"), contexts: ["compose_body"]});
+    const addItem = (id, title) => browser.menus.create({
+        id: MENU_SUBENTRY_ID_PREFIX + id, parentId: MENU_ROOT_ID, title
+    });
+    const separator = () => browser.menus.create({parentId: MENU_ROOT_ID, type: "separator"});
+
+    addItem(MENU_ENTRY_ONOFF, i18n("menuOnOff"));
+    separator();
+    for (const {id, name} of choices) {
+        addItem(id, truncateString(name));
+    }
+    if (choices.length) separator();
+    addItem(MENU_ENTRY_OPTIONS, i18n("menuOptions"));
 }
 
 /* =====================================================================================================================
@@ -139,92 +117,71 @@ function createMenuItems(items) {
  */
 
 function addContextMenuListener() {
-    browser.menus.onClicked.addListener(async (info, tab) => {
-        let commandOrSignatureId =
-            info.menuItemId.startsWith(MENU_SUBENTRY_ID_PREFIX) ?
-                info.menuItemId.substring(info.menuItemId.lastIndexOf(MENU_ID_SEPARATOR) + 1) : undefined;
-
-        switch (commandOrSignatureId) {
-            case undefined:
-                break;
-            case MENU_ENTRY_ONOFF:
-                searchSignatureInComposer(tab.id).then(foundSignatureId => {
-                    if (foundSignatureId === "") {
-                        appendDefaultSignatureToComposer(tab.id);
-                    } else {
-                        removeSignatureFromComposer(tab.id);
-                    }
-                })
-                break;
-            case MENU_ENTRY_OPTIONS:
-                openOptions();
-                break;
-            default:
-                appendSignatureViaIdToComposer(commandOrSignatureId, tab.id);
-                break;
+    browser.menus.onClicked.addListener((info, tab) => {
+        if (typeof info.menuItemId !== "string" || !info.menuItemId.startsWith(MENU_SUBENTRY_ID_PREFIX)) return;
+        const id = info.menuItemId.slice(MENU_SUBENTRY_ID_PREFIX.length);
+        if (id === MENU_ENTRY_OPTIONS) {
+            openOptions();
+        } else if (id === MENU_ENTRY_ONOFF) {
+            return performComposerAction(tab.id, COMMAND_SWITCH);
+        } else {
+            return performComposerAction(tab.id, "insertSignature", id);
         }
     });
 }
 
 function addStorageChangeListener() {
-    browser.storage.onChanged.addListener(changes => {
-        let changedItems = Object.keys(changes);
-
-        for (let item of changedItems) {
-            switch (item) {
-                case "signatures":
-                    if (JSON.stringify(changes[item].newValue) !== JSON.stringify(changes[item].oldValue)) {
-                        createContextMenu();
-                    }
-                    break;
-            }
+    browser.storage.onChanged.addListener((changes, area) => {
+        if (area === "local" && changes.signatures) {
+            updateSignatureChoices(changes.signatures.newValue);
         }
     });
 }
 
 function addCommandListener() {
-    browser.commands.onCommand.addListener(name => {
-        browser.windows.getAll().then(windows => {
-            for (let window of windows) {
-                if (window.type === WINDOW_TYPE_MESSAGE_COMPOSE && window.focused) {
-                    browser.tabs.query({windowId: window.id}).then(async tabs => {
-                        let mailTabId = tabs[0].id;
-                        let foundSignatureId = await searchSignatureInComposer(mailTabId);
-
-                        switch (name) {
-                            case COMMAND_SWITCH:
-                                if (foundSignatureId === "") {
-                                    appendDefaultSignatureToComposer(mailTabId);
-                                } else {
-                                    removeSignatureFromComposer(mailTabId);
-                                }
-                                break;
-                            case COMMAND_NEXT:
-                            case COMMAND_PREVIOUS:
-                                if (foundSignatureId === "") {
-                                    appendDefaultSignatureToComposer(mailTabId);
-                                } else {
-                                    let signatureIds = await getAllSignatureIds();
-                                    let signatureIndex = signatureIds.indexOf(foundSignatureId);
-                                    if (signatureIndex !== -1) {
-                                        let newSignatureIndex;
-                                        if (name === COMMAND_NEXT) {
-                                            newSignatureIndex = signatureIndex === (signatureIds.length - 1) ? 0 : signatureIndex + 1;
-                                        } else {
-                                            newSignatureIndex = signatureIndex === 0 ? signatureIds.length - 1 : signatureIndex - 1;
-                                        }
-
-                                        appendSignatureViaIdToComposer(signatureIds[newSignatureIndex], mailTabId);
-                                    }
-                                }
-                                break;
-                        }
-                    });
-                    break;
-                }
-            }
-        });
+    browser.commands.onCommand.addListener(async name => {
+        const windows = await browser.windows.getAll();
+        const win = windows.find(w => w.type === WINDOW_TYPE_MESSAGE_COMPOSE && w.focused);
+        if (!win) return;
+        const [tab] = await browser.tabs.query({windowId: win.id});
+        if (tab) await performComposerAction(tab.id, name);
     });
+}
+
+// Always address the original tab, even if another editor gains focus during
+// a lookup. A closed or failed editor must never redirect work to another tab.
+async function performComposerAction(tabId, action, value) {
+    const composer = composers.get(tabId);
+    if (!composer) return;
+    try {
+        await composer.initialized;
+        if (!composers.has(tabId)) return;
+        if (action === "insertSignature") {
+            await appendSignatureViaIdToComposer(value, tabId);
+            return;
+        }
+        const current = await searchSignatureInComposer(tabId);
+        if (!composers.has(tabId)) return;
+        if (action === "isSignaturePresent") {
+            return {result: current !== ""};
+        }
+        if (current === "") {
+            await appendDefaultSignatureToComposer(tabId);
+        } else if (action === COMMAND_SWITCH) {
+            await removeSignatureFromComposer(tabId);
+        } else if (action === COMMAND_NEXT || action === COMMAND_PREVIOUS) {
+            const ids = signatureChoices?.map(choice => choice.id) ?? await getAllSignatureIds();
+            const index = ids.indexOf(current);
+            if (index !== -1) {
+                const step = action === COMMAND_NEXT ? 1 : -1;
+                await appendSignatureViaIdToComposer(ids[(index + step + ids.length) % ids.length], tabId);
+            }
+        }
+    } catch (error) {
+        if (composers.has(tabId)) {
+            console.warn("Signature Switch could not access the compose editor.");
+        }
+    }
 }
 
 function addMessageListener() {
@@ -232,21 +189,13 @@ function addMessageListener() {
         switch (request.type) {
             case "composeReady":
                 if (sender.tab?.type === WINDOW_TYPE_MESSAGE_COMPOSE) {
-                    return initializeComposer(sender.tab);
-                }
-                break;
-            case "switchSignature":
-                if (request.value === "on") {
-                    appendDefaultSignatureToComposer();
-                } else {
-                    removeSignatureFromComposer();
+                    return startComposer(sender.tab);
                 }
                 break;
             case "insertSignature":
-                appendSignatureViaIdToComposer(request.value);
-                break;
             case "isSignaturePresent":
-                return Promise.resolve({result: composeActionSignatureId !== ""});
+            case COMMAND_SWITCH:
+                return performComposerAction(request.tabId, request.type, request.value);
             case "focusOptionsWindow":
                 browser.windows.update(request.value, {
                     drawAttention: true,
@@ -266,22 +215,6 @@ function addMessageListener() {
 function addBrowserActionListener() {
     browser.browserAction.onClicked.addListener(() => {
         openOptions();
-    });
-}
-
-function addComposeActionListener() {
-    browser.composeAction.onClicked.addListener(tab => {
-        composeActionTabId = tab.id;
-
-        searchSignatureInComposer().then(foundSignatureId => {
-            composeActionSignatureId = foundSignatureId;
-        });
-
-        // "dirty hack" ;-)
-        // (this way we can have both a popup(script) and the click-event in here)
-        browser.composeAction.setPopup({popup: "/compose/popup.html"});
-        browser.composeAction.openPopup();
-        browser.composeAction.setPopup({popup: ""});
     });
 }
 
@@ -309,63 +242,46 @@ function addComposerCleanupListeners() {
     });
 }
 
-async function initializeComposer({id: tabId, windowId}) {
+function startComposer({id: tabId, windowId}) {
     if (composers.has(tabId)) {
         return;
     }
     const composer = {windowId, checkRecipients: true};
     composers.set(tabId, composer);
+    composer.initialized = initializeComposer(tabId);
+    return composer.initialized;
+}
+
+async function initializeComposer(tabId) {
     try {
         // The editor may have closed while the ready message was in transit.
         await browser.tabs.get(tabId);
         if (!composers.has(tabId)) return;
-        const storage = await browser.storage.local.get();
+        const storage = await browser.storage.local.get([
+            "repliesNoDefaultAction", "forwardingsNoDefaultAction", "identities",
+            "identitiesUseAssignedSignatureOnReplyOrForwarding", "identitiesOverruleDefaultAction",
+            "defaultAction", "repliesDisableAutoSwitch", "forwardingsDisableAutoSwitch",
+            "autoSwitchIncludeCc", "autoSwitchIncludeBcc", "autoSwitchBackToDefault"
+        ]);
         if (!composers.has(tabId)) return;
         const details = await browser.compose.getComposeDetails(tabId);
         if (!composers.has(tabId)) return;
 
-        let isReply = details.subject.startsWith(REPLY_SUBJECT_PREFIX);
-        let isForward = details.subject.startsWith(FORWARD_SUBJECT_PREFIX);
+        const isReply = details.subject.startsWith(REPLY_SUBJECT_PREFIX);
+        const isForward = details.subject.startsWith(FORWARD_SUBJECT_PREFIX);
+        const skipDefault = (isReply && storage.repliesNoDefaultAction) ||
+            (isForward && storage.forwardingsNoDefaultAction);
+        const useIdentity = !(isReply || isForward) || storage.identitiesUseAssignedSignatureOnReplyOrForwarding;
+        const assigned = useIdentity && storage.identities?.find(item => item.id === details.identityId)?.signatureId;
 
-        // check if it's a reply/forward and if we DON'T want to perform the default-action
-        let noDefaultAction = (isReply && storage.repliesNoDefaultAction) || (isForward && storage.forwardingsNoDefaultAction === true);
-
-        // check if we should ignore the identity-sig b/c it's a reply or forwarding
-        let ignoreIdentitySig = (isReply || isForward) && (!storage.identitiesUseAssignedSignatureOnReplyOrForwarding);
-
-        // see if we can find an assigned signature for the current identity (but only if we don't ignore identitity-sigs)
-        let identitySignatureId = "";
-        if (!ignoreIdentitySig && storage.identities) {
-            for (let storageIdentity of storage.identities) {
-                if (storageIdentity.id === details.identityId) {
-                    identitySignatureId = storageIdentity.signatureId;
-                    break;
-                }
+        if (assigned && (skipDefault || storage.identitiesOverruleDefaultAction)) {
+            await appendSignatureViaIdToComposer(assigned, tabId);
+        } else if (!skipDefault) {
+            if (storage.defaultAction === "insert") {
+                await appendDefaultSignatureToComposer(tabId);
+            } else if (storage.defaultAction === "off") {
+                await removeSignatureFromComposer(tabId);
             }
-        }
-
-        // check if we have a signature sig AND if it should take precedence over the default action/sig
-        let identitySigAvailableAndOverrulesDefault = (identitySignatureId !== "") && (storage.identitiesOverruleDefaultAction);
-
-        if (!noDefaultAction && !identitySigAvailableAndOverrulesDefault) {
-            // check if a default-action is set
-            if (storage.defaultAction) {
-                // execute default-action
-                switch (storage.defaultAction) {
-                    case "insert":
-                        await appendDefaultSignatureToComposer(tabId);
-                        break;
-                    case "off":
-                        await removeSignatureFromComposer(tabId);
-                        break;
-                    default:
-                        // do nothing
-                        break;
-                }
-            }
-        } else if (identitySignatureId !== "") {
-            // insert identity sig
-            await appendSignatureViaIdToComposer(identitySignatureId, tabId);
         }
 
         // don't trigger recipient-based auto-switch for replies/forwardings if disabled in options
@@ -399,21 +315,11 @@ function addOnBeforeSendListener() {
 function addIdentityChangeListener() {
     browser.compose.onIdentityChanged.addListener(async (tab, identityId) => {
         if (!composers.has(tab.id)) return;
-        let localStorage = await browser.storage.local.get();
-
-        if (localStorage.identities && localStorage.identitiesSwitchSignatureOnChange) {
-            for (let mailAccount of (await browser.accounts.list())) {
-                for (let mailIdentity of mailAccount.identities) {
-                    if (mailIdentity.id === identityId) {
-                        for (let localStorageIdentity of localStorage.identities) {
-                            if (localStorageIdentity.id === mailIdentity.id) {
-                                appendSignatureViaIdToComposer(localStorageIdentity.signatureId, tab.id);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+        const storage = await browser.storage.local.get(["identities", "identitiesSwitchSignatureOnChange"]);
+        if (!storage.identitiesSwitchSignatureOnChange) return;
+        const identity = storage.identities?.find(item => item.id === identityId);
+        if (identity?.signatureId) {
+            await performComposerAction(tab.id, "insertSignature", identity.signatureId);
         }
     });
 }
@@ -424,7 +330,7 @@ function addIdentityChangeListener() {
 
 async function appendSignatureToComposer(
     signature,
-    tabId = composeActionTabId,
+    tabId,
     signatureSeparatorHtml = true,
     aboveQuoteOrForwarding = false,
     composeSeparator = true ) {
@@ -519,13 +425,16 @@ async function appendSignatureToComposer(
     });
 }
 
-async function appendDefaultSignatureToComposer(tabId = composeActionTabId) {
+async function appendDefaultSignatureToComposer(tabId) {
     return appendSignatureViaIdToComposer(undefined, tabId);
 }
 
-async function appendSignatureViaIdToComposer(signatureId, tabId = composeActionTabId) {
+async function appendSignatureViaIdToComposer(signatureId, tabId) {
     if (!composers.has(tabId)) return;
-    const storage = await browser.storage.local.get();
+    const storage = await browser.storage.local.get([
+        "signatures", "defaultSignature", "signatureSeparatorHtml",
+        "signaturePlacementAboveQuoteOrForwarding", "signatureComposeSeparator"
+    ]);
     const signatures = storage.signatures || [];
     const signature = signatureId === undefined
         ? signatures.find(item => item.id === storage.defaultSignature) || signatures[0]
@@ -538,7 +447,7 @@ async function appendSignatureViaIdToComposer(signatureId, tabId = composeAction
     }
 }
 
-async function removeSignatureFromComposer(tabId = composeActionTabId) {
+async function removeSignatureFromComposer(tabId) {
     if (!composers.has(tabId)) return;
     await browser.tabs.sendMessage(tabId, {
         type: "removeSignature",
@@ -561,7 +470,7 @@ async function removeSignatureFromComposer(tabId = composeActionTabId) {
     }
 }
 
-async function searchSignatureInComposer(tabId = composeActionTabId) {
+async function searchSignatureInComposer(tabId) {
     return (await browser.tabs.sendMessage(tabId, {
         type: "searchSignature",
         value: {
@@ -570,7 +479,7 @@ async function searchSignatureInComposer(tabId = composeActionTabId) {
     })).signatureId;
 }
 
-async function autoSwitchBasedOnRecipients(tabId = composeActionTabId, recipients, backToDefault) {
+async function autoSwitchBasedOnRecipients(tabId, recipients, backToDefault) {
     if (!recipients || recipients.length === 0) {
         return;
     }
@@ -590,7 +499,7 @@ async function autoSwitchBasedOnRecipients(tabId = composeActionTabId, recipient
         );
     };
 
-    let localStorage = await browser.storage.local.get();
+    let localStorage = await browser.storage.local.get(["signatures", "identities"]);
     let signatureMatched = false;
 
     if (localStorage.signatures && Array.isArray(localStorage.signatures)) {
@@ -672,9 +581,10 @@ async function genericTagReplacer(content, regex, replacement) {
 }
 
 async function searchAndReplaceImagePlaceholder(content) {
+    if (!REGEXP_IMAGES.test(content)) return content;
     let images = {};
 
-    await browser.storage.local.get().then(localStorage => {
+    await browser.storage.local.get("images").then(localStorage => {
         if (localStorage.images) {
             images = localStorage.images.reduce((map, obj) => {
                 map[obj.tag] = obj.data;
@@ -690,9 +600,10 @@ async function searchAndReplaceImagePlaceholder(content) {
 }
 
 async function searchAndReplaceFortuneCookiePlaceholder(content) {
+    if (!REGEXP_FORTUNE_COOKIES.test(content)) return content;
     let cookies = {};
 
-    await browser.storage.local.get().then(localStorage => {
+    await browser.storage.local.get("fortuneCookies").then(localStorage => {
         if (localStorage.fortuneCookies) {
             cookies = localStorage.fortuneCookies.reduce((map, obj) => {
                 map[obj.tag] = obj.cookies;

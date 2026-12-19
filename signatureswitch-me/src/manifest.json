@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "__MSG_extensionName__",
   "description": "__MSG_extensionDescription__",
-  "version": "2.20.2",
+  "version": "2.20.2.1",
   "default_locale": "en",
   "author": "Achim Seufert",
   "homepage_url": "https://www.achimonline.de/mozext/",
@@ -13,6 +13,7 @@
     }
   },
   "compose_action": {
+    "default_popup": "/compose/popup.html",
     "default_title": "__MSG_extensionName__",
     "default_icon": "/_images/signatureswitch-32px-black.png",
     "theme_icons": [

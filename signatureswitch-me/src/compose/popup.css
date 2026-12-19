@@ -1,0 +1,64 @@
+:root {
+    color-scheme: light dark;
+    background: Canvas;
+    color: CanvasText;
+    font: menu;
+}
+
+body {
+    margin: 0;
+    padding: 8px;
+    min-inline-size: 12em;
+    max-inline-size: 26em;
+    max-block-size: 580px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#signatureButtonsContainer {
+    display: grid;
+    gap: 4px;
+    overflow-y: auto;
+    padding-block: 8px;
+    border-block: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+
+#signatureButtonsContainer:empty {
+    display: none;
+}
+
+button {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    min-block-size: 2.2em;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    font: inherit;
+    color: white;
+    background: #2459b2;
+    overflow-wrap: anywhere;
+}
+
+button:enabled:hover { filter: brightness(1.15); }
+button:enabled:active { filter: brightness(.85); }
+button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+button:disabled { opacity: .55; }
+#optionsButton { background: #126780; }
+#onOffButton { background: #146c43; }
+#onOffButton.present { background: #ad273b; }
+
+svg {
+    inline-size: 1.25em;
+    block-size: 1.25em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+}
+
+#onOffButton circle { fill: currentColor; stroke: none; }
+#onOffButton.present circle { transform: translateX(8px); }

@@ -153,3 +153,81 @@ test("reply settings can suppress default insertion and recipient checks", async
     expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
 });
+
+test("the menu cache contains only ordered IDs and names and follows local changes", async () => {
+    const {browser, context} = setup();
+    const changed = browser.storage.onChanged.fire;
+    // Simulate an edit that beats the initial asynchronous storage read.
+    changed({signatures: {newValue: [second]}}, "local");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(context.getSignatureChoices()).toEqual([{id: "second", name: "Second"}]);
+    changed({signatures: {newValue: []}}, "sync");
+    expect(context.getSignatureChoices()).toHaveLength(1);
+    changed({signatures: {newValue: [{...signature, name: "Renamed"}, second]}}, "local");
+    expect(context.getSignatureChoices()).toEqual([{id: "first", name: "Renamed"}, {id: "second", name: "Second"}]);
+    expect(browser.menus.create).toHaveBeenCalledWith(expect.objectContaining({
+        parentId: "signature_switch", id: "signature_switch_first", title: "Renamed"
+    }));
+    changed({signatures: {oldValue: [signature, second]}}, "local");
+    expect(context.getSignatureChoices()).toEqual([]);
+});
+
+test("out-of-order replies, insertion, and toggle stay with their originating editors", async () => {
+    const {browser, ready, message, sent} = setup({defaultAction: ""});
+    const other = {...tab, id: 5, windowId: 9};
+    await Promise.all([ready(tab), ready(other)]);
+    let finish;
+    browser.tabs.sendMessage.mockImplementation((id, request) => {
+        if (request.type !== "searchSignature") return Promise.resolve();
+        if (id === other.id) return Promise.resolve({signatureId: ""});
+        return new Promise(resolve => { finish = resolve; });
+    });
+    const state = id => message({type: "isSignaturePresent", tabId: id});
+    const pending = state(tab.id);
+    expect(await state(other.id)).toEqual({result: false});
+    finish({signatureId: "first"});
+    expect(await pending).toEqual({result: true});
+
+    await message({type: "insertSignature", tabId: tab.id, value: second.id});
+    await message({type: "switch", tabId: other.id});
+    expect(sent("appendSignature").map(([id, m]) => [id, m.value.elements.signature.innerHtml])).toEqual([
+        [tab.id, expect.stringContaining(second.html)], [other.id, expect.stringContaining(signature.html)]
+    ]);
+    browser.tabs.onRemoved.fire(tab.id);
+    await message({type: "insertSignature", tabId: tab.id, value: signature.id});
+    expect(sent("appendSignature")).toHaveLength(2);
+});
+
+test("context menu, identity change and all three commands share tab-specific actions", async () => {
+    const {browser, ready, sent} = setup({
+        defaultAction: "", identitiesSwitchSignatureOnChange: true,
+        identities: [{id: "two", signatureId: "second"}]
+    });
+    browser.windows.getAll = async () => [{id: tab.windowId, type: tab.type, focused: true}];
+    browser.tabs.query = async () => [tab];
+    await ready();
+    await browser.compose.onIdentityChanged.fire(tab, "two");
+    await browser.menus.onClicked.fire({menuItemId: "signature_switch_first"}, tab);
+    browser.tabs.sendMessage.mockResolvedValue({signatureId: "second"});
+    await browser.commands.onCommand.fire("next");
+    browser.tabs.sendMessage.mockResolvedValue({signatureId: "first"});
+    await browser.commands.onCommand.fire("previous");
+    await browser.commands.onCommand.fire("switch");
+    browser.tabs.sendMessage.mockResolvedValue({signatureId: ""});
+    await browser.menus.onClicked.fire({menuItemId: "signature_switch_on-off"}, tab);
+    expect(sent("removeSignature")).toHaveLength(6);
+    expect(sent("appendSignature").map(([, m]) => m.value.elements.signature.attributes[0].value))
+        .toEqual(["second", "first", "first", "second", "first"]);
+});
+
+test("plain text fallback, image and fortune cookie substitutions still work in HTML", async () => {
+    const {ready, sent} = setup({
+        signatures: [{...signature, html: "", text: "{{logo}} [[test]]"}],
+        images: [{tag: "logo", data: "example-image"}],
+        fortuneCookies: [{tag: "test", cookies: ["example-cookie"]}]
+    });
+    await ready();
+    expect(sent("appendSignature")[0][1].value.elements.signature).toMatchObject({
+        type: "pre", innerHtml: expect.stringContaining("example-image example-cookie")
+    });
+});

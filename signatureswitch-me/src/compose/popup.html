@@ -1,43 +1,28 @@
 <!DOCTYPE html>
-
-<html lang="en">
-
+<html>
     <head>
         <meta charset="utf-8">
-
         <title data-i18n="extensionName"></title>
-
-        <link rel="stylesheet" href="/_libraries/bootstrap.min.css"/>
-        <link rel="stylesheet" href="/_libraries/mdb.min.css" id="mdbCss"/>
-
-        <script src="/_libraries/bootstrap.bundle.min.js"></script>
-        <script src="/_libraries/mdb.umd.min.js"></script>
-        <script src="/_libraries/mustache.min.js"></script>
-
-        <script src="/common.js"></script>
-
-        <script src="popup-templates.js"></script>
-        <script src="popup.js"></script>
+        <link rel="stylesheet" href="popup.css">
+        <script defer src="/common.js"></script>
+        <script defer src="popup.js"></script>
     </head>
-
-    <body class="m-2">
-        <div id="onOffButtonContainer">
-            <!-- switch button ... -->
-        </div>
-        <hr>
-        <div id="signatureButtonsContainer">
-            <!-- signature buttons ... -->
-        </div>
-        <hr>
-        <div>
-            <!-- options button ... -->
-            <button id="optionsButton" type="button" class="btn btn-info btn-sm btn-block">
-                <svg class="bi" width="1em" height="1em" fill="currentColor">
-                    <use xlink:href="/_images/bootstrap-icons.svg#gear"/>
-                </svg>
-                <span data-i18n="composeOptions"></span>
-            </button>
-        </div>
+    <body>
+        <button id="onOffButton" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="1" y="5" width="22" height="14" rx="7"/>
+                <circle cx="8" cy="12" r="4"/>
+            </svg>
+            <span data-i18n="menuOnOff"></span>
+        </button>
+        <div id="signatureButtonsContainer"></div>
+        <button id="optionsButton" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 7 H7 M13 7 H22 M2 17 H12 M18 17 H22"/>
+                <circle cx="10" cy="7" r="3"/>
+                <circle cx="15" cy="17" r="3"/>
+            </svg>
+            <span data-i18n="composeOptions"></span>
+        </button>
     </body>
-
 </html>
