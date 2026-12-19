@@ -2,9 +2,6 @@ browser.runtime.onMessage.addListener(request => {
 
     switch (request.type) {
 
-        case "ping":
-            return Promise.resolve("pong");
-
         case "appendSignature":
             let elements = request.value.elements;
             let aboveQuoteOrForwarding = request.value.aboveQuoteOrForwarding;
@@ -68,6 +65,12 @@ browser.runtime.onMessage.addListener(request => {
             console.log("compose script: invalid message type!");
     }
 
+});
+
+// Thunderbird injects this script once the editor is ready. Register the
+// receiver first, then let the background initialize this particular tab.
+browser.runtime.sendMessage({type: "composeReady"}).catch(() => {
+    // The editor or extension can close before initialization finishes.
 });
 
 function createElement(properties) {
